@@ -13,6 +13,8 @@
 - [x] Input Beats aktif & menerima data
 - [x] Sysmon + Winlogbeat terpasang di endpoint Windows (native, PC yang sama dengan Docker Desktop)
 - [x] Stream `windows-endpoint` berhasil isolasi data (validasi via Search)
+- [x] Timezone UI fixed (UTC+7) — via user Admin terpisah, bukan root `admin`
+- [x] Winlogbeat service tervalidasi persistent (`StartType: Automatic`, auto-start setelah reboot)
 - [ ] Eksplorasi search & baseline EventID (sedang berjalan)
 - [ ] Alert pertama (Event Definition + Notification)
 - [ ] Dashboard
@@ -207,6 +209,22 @@ docker compose up -d --force-recreate
 
 `System > Users and Teams` → buat user dengan role terbatas, hanya akses ke stream tertentu, sebagai latihan prinsip least-privilege.
 
+### 2.4 🔧 Timezone & root user `admin` yang immutable
+
+Default timezone profile selalu `UTC`, dan tampilan timestamp di Search/Dashboard ikut timezone **profile user**, bukan cuma `System > Configuration`.
+
+**Temuan penting:** root user `admin` (yang dibuat dari `GRAYLOG_ROOT_PASSWORD_SHA2`) punya field `read_only: true` di levelnya — **tidak bisa diedit** lewat UI maupun lewat API (`PUT /api/users/admin` akan selalu balas `500 Internal Server Error: "state should be: hexString has 24 characters"`, bahkan setelah field `id` di payload dihapus). Ini bukan bug, tapi behavior sengaja dari Graylog: root user cuma untuk emergency access, bukan dipakai operasional harian.
+
+**Solusi & best practice:** buat user Admin baru buat dipakai sehari-hari, set timezone di situ:
+
+1. `System / Users and Teams` → **Create User**
+2. Isi Username, Full name, Password
+3. **Timezone**: langsung pilih `Asia/Jakarta` di form create (gak ada masalah read-only di jalur ini)
+4. Roles: centang **Admin**
+5. Save → logout dari `admin`, login pakai user baru ini
+
+Simpan `admin` cuma sebagai emergency access (misal kalau user lain ke-lockout), jangan dihapus.
+
 ---
 
 ## 3. Setup Input (Channel Penerima Log)
@@ -349,6 +367,25 @@ Jalankan di foreground untuk lihat log real-time:
 Yang dicari:
 - ✅ `Connecting to backoff(async(tcp://127.0.0.1:5044))` lalu `... established` dan **tidak ada error setelahnya** → berhasil
 - ❌ `established` tapi langsung diikuti `client is not connected` / `EOF` / `connection aborted` → Beats Input di Graylog **belum dibuat atau belum Running** (lihat bagian 3.3)
+
+🔧 **Catatan lokasi log berbeda antara mode manual vs mode service:**
+
+| Mode jalan | Lokasi log |
+|---|---|
+| Manual (`.\winlogbeat.exe -e -c winlogbeat.yml`) | Langsung ke console (stderr), tidak ada file |
+| Sebagai Windows Service (`install-service-winlogbeat.ps1`) | `C:\ProgramData\winlogbeat\logs\winlogbeat-<tanggal>.ndjson` (**bukan** di folder install `C:\Program Files\Winlogbeat\...\logs\`) |
+
+Cek log service:
+```powershell
+Get-Content "C:\ProgramData\winlogbeat\logs\winlogbeat-<tanggal>.ndjson" -Tail 50
+```
+
+🔧 **Soal status service & auto-restart:** pastikan `StartType` adalah `Automatic`, bukan `Manual` (default dari script install kadang `Automatic` sudah benar, tapi tetap cek):
+```powershell
+Get-Service winlogbeat | Select-Object Name, Status, StartType
+```
+
+Kalau ketemu entry Event Log System `"The winlogbeat service terminated unexpectedly"` — **cek dulu apakah itu bertepatan dengan momen kamu force-kill proses manual** (`Stop-Process -Force`) waktu debugging. Force-kill memang tercatat sebagai "terminated unexpectedly" walau bukan crash sungguhan. Validasi service sehat dengan cek log ndjson terbaru — kalau bersih dari error berulang, service stabil.
 
 ### 4.3 Validasi penerimaan
 
@@ -509,6 +546,9 @@ Generate kondisi pemicu (misal beberapa kali login gagal lewat RDP/SSH ke target
 | `install-service-winlogbeat.ps1` error "running scripts is disabled" | PowerShell Execution Policy | `Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope Process -Force` |
 | `Stop-Service winlogbeat` menggantung lama | Service stuck | `Get-Process winlogbeat \| Stop-Process -Force` |
 | Field Winlogbeat tidak sesuai ekspektasi (mis. `winlog.event_id` tidak ketemu) | Graylog mengganti `.` jadi `_` di nama field | Cari sebagai `winlogbeat_winlog_event_id`, bukan `winlog.event_id` |
+| Timezone profile tetap `UTC` walau sudah diganti di form Edit (atau gak ada tombol Edit muncul) | Root user `admin` bersifat `read_only`, tidak bisa diedit via UI/API | Buat user Admin baru khusus operasional harian, set timezone di situ (lihat 2.4) |
+| `Get-Content` ke folder `logs` di dalam folder install Winlogbeat selalu "path not found" | Service Windows nulis log ke lokasi berbeda dari mode manual | Cek `C:\ProgramData\winlogbeat\logs\winlogbeat-<tanggal>.ndjson`, bukan folder install |
+| Event Log System: "winlogbeat service terminated unexpectedly" | Bisa jadi efek `Stop-Process -Force` manual saat debugging, bukan crash asli | Cek log ndjson terbaru — kalau bersih, service sebenarnya stabil |
 | Log tidak masuk sama sekali (general) | Port tertutup / firewall host | `docker compose ps`, test `nc -uvz <host> <port>` |
 | Field tidak ter-parse (GROK) | Pattern salah / nama field typo | Test pattern di `System > Pipelines > Simulate` |
 | UI lambat / search timeout | Index terlalu besar untuk resource lab | Perkecil retention atau tambah resource Docker Desktop |
