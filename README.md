@@ -6,21 +6,6 @@
 
 ---
 
-## Status Implementasi (Progress Tracker)
-
-- [x] Stack Graylog jalan (MongoDB, OpenSearch, Graylog) — port di-offset agar tidak konflik dengan Wazuh
-- [x] Login admin berhasil
-- [x] Input Beats aktif & menerima data
-- [x] Sysmon + Winlogbeat terpasang di endpoint Windows (native, PC yang sama dengan Docker Desktop)
-- [x] Stream `windows-endpoint` berhasil isolasi data (validasi via Search)
-- [x] Timezone UI fixed (UTC+7) — via user Admin terpisah, bukan root `admin`
-- [x] Winlogbeat service tervalidasi persistent (`StartType: Automatic`, auto-start setelah reboot)
-- [ ] Eksplorasi search & baseline EventID (sedang berjalan)
-- [ ] Alert pertama (Event Definition + Notification)
-- [ ] Dashboard
-- [ ] Onboarding log source tambahan (Linux auth, firewall, dll)
-
----
 
 ## 0. Prasyarat
 
@@ -448,6 +433,50 @@ end
 7. Validasi final: buka `Search`, filter ke stream `windows-endpoint` (dropdown stream di search bar) → event harus muncul real-time
 
 Ulangi pola ini untuk source lain (`linux-auth`, `firewall-logs`, dst) — field pembeda bisa `source`, `gl2_source_input`, atau field custom lain tergantung source-nya.
+
+### 6.1 🔧 Index Set Terpisah per Stream
+
+Secara default, semua stream nulis ke **Default index set**. Untuk isolasi storage & retention yang lebih rapi (mirip prinsip isolasi per-client/kategori di MSSP), pisahkan tiap kategori log ke Index Set-nya sendiri.
+
+**Konsep:** Index Set = grup index OpenSearch dengan setting rotation/retention sendiri. Tiap Stream nulis ke satu Index Set.
+
+🔧 **Catatan versi:** Graylog 6.1 sudah pindah dari model lama (`Rotation period` + `Max number of indices`) ke model **Data Tiering** sebagai default (model lama tetap ada di tab "Legacy (Deprecated)" kalau dibutuhkan).
+
+**Buat Index Set baru** — `System > Indices > Index Sets` → **Create index set**, isi:
+
+**Configuration Information:**
+| Field | Isi |
+|---|---|
+| Title | `windows-endpoint-indices` |
+| Description | `Index set untuk log endpoint Windows (Security & Sysmon) dari stream windows-endpoint` |
+
+**Details:**
+| Field | Isi | Alasan |
+|---|---|---|
+| Index prefix | `windows` | Wajib unik & lowercase — jadi nama index `windows_0`, `windows_1`, dst. **Field ini sering kelupaan diisi dan jadi alasan tombol Create disabled.** |
+| Analyzer | `standard` | Default, gak perlu diubah |
+| Index Shards | `1` | Single-node lab, nambah shard cuma nambah overhead tanpa manfaat |
+| Index Replica | `0` | **Wajib 0** — kalau >0, cluster health jadi Yellow karena gak ada node lain buat replica |
+| Maximum Number of Segments | `1` | Default, cukup untuk volume lab |
+| Disable Index Optimization after Rotation | Jangan dicentang | Biarkan optimization jalan, bantu compress index lama |
+| Field Type Refresh Interval | `5 seconds` | Default |
+
+**Rotation & Retention (tab Data Tiering, default):**
+| Field | Isi | Alasan |
+|---|---|---|
+| Min. days in storage | `7` | Data dijamin tersimpan minimal 7 hari buat investigasi |
+| Max. days in storage | `14` | Auto-delete setelah 14 hari, jaga storage lab |
+
+**Field Type Profile:** biarkan kosong (`Select index field type profile`) — fitur lanjutan, belum perlu di tahap ini.
+
+Klik **Create index set**.
+
+**Pindahkan Stream ke Index Set baru:**
+1. `Streams` → pilih `windows-endpoint` → **Edit**
+2. Ganti **Index Set**: `Default index set` → `windows-endpoint-indices`
+3. **Update stream**
+
+⚠️ Index lama yang sudah terbentuk di Default index set **tidak ikut pindah** — ini cuma mengatur ke mana data **baru** masuk mulai sekarang.
 
 ---
 
